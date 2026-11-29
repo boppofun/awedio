@@ -1,5 +1,5 @@
 use crate::{Filled, Sound, Stop};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::time::Duration;
 
 // Enough for a single frame (maybe not for free format)
@@ -26,9 +26,9 @@ where
     /// Position of the next sample [next_samples][Sound::next_samples]
     /// will return. Advanced sample-by-sample as output_buffer is drained
     /// during normal playback, and frame-by-frame while fast-scanning
-    /// (discarding whole frames at once) during [Mbop3Decoder::seek]. This
-    /// is exact regardless of CBR/VBR since it comes from real decoded
-    /// frames, not an estimate.
+    /// (discarding whole frames at once) during
+    /// [Mbop3Decoder::seek_forward]. This is exact regardless of CBR/VBR
+    /// since it comes from real decoded frames, not an estimate.
     position: Duration,
 }
 
@@ -60,6 +60,71 @@ where
         // If there is an error reading we will let it happen again on the first
         // next_samples call
         decoder
+    }
+
+    /// The decoder's current playback position, accumulated exactly from
+    /// decoded frames' sample counts and sample rates. This is accurate
+    /// regardless of whether the file is CBR or VBR, unlike a
+    /// bitrate-based estimate.
+    pub fn position(&self) -> Duration {
+        self.position
+    }
+
+    /// Seek forward by `offset` from the current position.
+    ///
+    /// There is no seek backward (yet): it would need the reader to
+    /// support `std::io::Seek` to rewind, which not every reader can (e.g.
+    /// the firmware's prefetching reader only ever streams forward from
+    /// whatever has already been read ahead of playback). Seeking forward
+    /// needs no such capability: mbop3 has no Xing/VBRI seek table either,
+    /// so this is implemented by decoding (and discarding the samples of)
+    /// every intervening frame through the ordinary `Read` interface until
+    /// `offset` has been covered, then resuming normal decoding from
+    /// exactly that point. Because this never jumps to an arbitrary byte
+    /// offset blind, the bit reservoir and MDCT overlap state stay valid
+    /// the whole time and there is no VBR estimation error. Frames must be
+    /// *fully* decoded even though their samples are discarded, not just
+    /// parsed, to keep that state correct -- see `advance_frame`.
+    ///
+    /// If `offset` reaches or passes the end of the stream, this seeks to
+    /// the end and the next read will return `Stop::Finished`.
+    pub fn seek_forward(&mut self, offset: Duration) -> Result<(), crate::Error> {
+        // `offset` is relative to the position as of this call, so compute
+        // the target before anything below can advance `position`.
+        let target = self.position + offset;
+
+        // Whatever is buffered in output_buffer but not yet returned to a
+        // caller is from before this seek and must not be returned out of
+        // order, so it's discarded -- but its remaining duration must be
+        // credited to `position` first, or `position` would fall out of
+        // sync with how far the reader has actually progressed (this
+        // matters right after construction, which eagerly decodes one
+        // frame ahead of position 0; see `new`). This can by itself already
+        // reach or pass `target`, in which case the scan below is a no-op.
+        let unplayed_samples = self.output_buffer_data_len - self.output_buffer_next_out_idx;
+        if unplayed_samples > 0 {
+            let channel_frames = unplayed_samples as f64 / self.channel_count.max(1) as f64;
+            self.position += Duration::from_secs_f64(channel_frames / self.sample_rate as f64);
+        }
+        self.output_buffer_data_len = 0;
+        self.output_buffer_next_out_idx = 0;
+
+        while self.position < target {
+            let Some((samples, info)) = self.advance_frame()? else {
+                break; // Reached end of stream before target.
+            };
+            if samples > 0 {
+                self.position += Duration::from_secs_f64(samples as f64 / info.hz as f64);
+                // Keep metadata in sync in case it changes partway through
+                // the scanned region; unlike load_next_frame this doesn't
+                // need to flag Stop::MetadataChanged since nothing is
+                // being returned to a caller here.
+                self.channel_count = info.channels as u16;
+                self.sample_rate = info.hz as u32;
+            }
+        }
+
+        Ok(())
     }
 }
 
@@ -183,85 +248,6 @@ where
                 Err(e) => return Err(e),
             }
         }
-        Ok(())
-    }
-}
-
-impl<R> Mbop3Decoder<R>
-where
-    R: Read + Seek + Send,
-{
-    /// The decoder's current playback position, accumulated exactly from
-    /// decoded frames' sample counts and sample rates. This is accurate
-    /// regardless of whether the file is CBR or VBR, unlike a
-    /// bitrate-based estimate.
-    pub fn position(&self) -> Duration {
-        self.position
-    }
-
-    /// Seek to `target`.
-    ///
-    /// mbop3 has no Xing/VBRI seek table, so this is implemented by
-    /// decoding (and discarding the samples of) every frame from either the
-    /// current position (if seeking forward) or the start of the stream
-    /// (if seeking backward) until `target` is reached, then resuming
-    /// normal decoding from exactly that point. Because this never jumps
-    /// to an arbitrary byte offset blind, every intervening frame is
-    /// genuinely decoded, so the bit reservoir and MDCT overlap state stay
-    /// valid the whole time and there is no VBR estimation error. Frames
-    /// must be *fully* decoded even though their samples are discarded,
-    /// not just parsed, to keep that state correct -- see `advance_frame`.
-    ///
-    /// Backward seeks are O(target) since they rescan from the start;
-    /// there is no seek table to do better. For story-length audio this is
-    /// cheap. If `target` is at or past the end of the stream, this seeks
-    /// to the end and the next read will return `Stop::Finished`.
-    pub fn seek(&mut self, target: Duration) -> Result<(), crate::Error> {
-        // Whatever is buffered in output_buffer but not yet returned to a
-        // caller is from before this seek and must not be returned out of
-        // order, so it's discarded -- but its remaining duration must be
-        // credited to `position` first, or `position` would fall out of
-        // sync with how far the reader has actually progressed (this
-        // matters right after construction, which eagerly decodes one
-        // frame ahead of position 0; see `new`).
-        let unplayed_samples = self.output_buffer_data_len - self.output_buffer_next_out_idx;
-        if unplayed_samples > 0 {
-            let channel_frames = unplayed_samples as f64 / self.channel_count.max(1) as f64;
-            self.position += Duration::from_secs_f64(channel_frames / self.sample_rate as f64);
-        }
-        self.output_buffer_data_len = 0;
-        self.output_buffer_next_out_idx = 0;
-
-        if target < self.position {
-            self.reader.seek(SeekFrom::Start(0))?;
-            self.input_buffer_data_len = 0;
-            self.position = Duration::ZERO;
-            // mbop3's fast sync-check compares header fields, not stream
-            // position, so it can spuriously treat this rewind as a
-            // continuation of whatever was last decoded (e.g. if that
-            // frame happened to share the same bitrate/sample
-            // rate/channel mode as the one now at the start of the
-            // stream) and skip clearing its bit reservoir / MDCT overlap.
-            // Reset explicitly so decoding after the rewind always starts
-            // clean.
-            self.decoder.reset();
-        }
-
-        while self.position < target {
-            let Some((samples, info)) = self.advance_frame()? else {
-                break; // Reached end of stream before target.
-            };
-            if samples > 0 {
-                self.position += Duration::from_secs_f64(samples as f64 / info.hz as f64);
-                // Keep metadata in sync in case it changes partway through
-                // the scanned region; unlike load_next_frame this doesn't
-                // need to flag Stop::MetadataChanged since nothing is
-                // being returned to a caller here.
-                self.channel_count = info.channels as u16;
-                self.sample_rate = info.hz as u32;
-            }
-        }
-
         Ok(())
     }
 }

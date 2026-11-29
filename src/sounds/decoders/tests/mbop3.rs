@@ -145,28 +145,26 @@ fn position_is_monotonic_and_reaches_known_duration() {
 }
 
 // Seeking lands at a frame boundary (mbop3 frames can't be entered
-// mid-way), which may be slightly after an arbitrary target `Duration`.
+// mid-way), which may be slightly after an arbitrary offset `Duration`.
 // So rather than picking an arbitrary sample count as a checkpoint (which
 // would generally fall *inside* a frame and can never be reproduced
-// exactly by a seek), these tests derive checkpoints from `seek` itself:
-// seeking to the same target is deterministic, so two decoders (or two
-// seeks on the same decoder) that both land on it are guaranteed to agree
-// bit-for-bit.
+// exactly by a seek), these tests derive checkpoints from `seek_forward`
+// itself: seeking to the same cumulative offset is deterministic, so two
+// decoders (or two seeks on the same decoder) that both land on it are
+// guaranteed to agree bit-for-bit.
 
 #[test]
 fn seek_forward_from_start_is_deterministic() {
     const CHUNK: usize = 3_000;
-    let target = Duration::from_secs(2);
+    let offset = Duration::from_secs(2);
 
     let mut reference = Mbop3Decoder::new(std::io::Cursor::new(VBR_FILE));
-    // The decoder is freshly constructed (position 0), so this exercises
-    // the forward, no-rewind scan path.
-    reference.seek(target).unwrap();
+    reference.seek_forward(offset).unwrap();
     let checkpoint = reference.position();
     let expected_chunk = decode_n(&mut reference, CHUNK);
 
     let mut seeked = Mbop3Decoder::new(std::io::Cursor::new(VBR_FILE));
-    seeked.seek(target).unwrap();
+    seeked.seek_forward(offset).unwrap();
     assert_eq!(seeked.position(), checkpoint);
     let chunk_via_seek = decode_n(&mut seeked, CHUNK);
 
@@ -174,58 +172,39 @@ fn seek_forward_from_start_is_deterministic() {
 }
 
 #[test]
-fn seek_forward_without_rewind_matches_direct_seek() {
+fn seek_forward_in_two_steps_is_consistent() {
+    // Note: two hops summing to the same nominal duration as one hop do
+    // *not* generally land on the same frame boundary as that one hop --
+    // each hop can independently overshoot its own target by up to one
+    // frame, and those overshoots compound. That's expected (seeking
+    // always lands at or after the requested offset, never before), not a
+    // bug, so this doesn't assert hop-splitting is exact. What it does
+    // check: splitting a forward seek across two calls scans the same
+    // frames in the same order as one call aimed directly at wherever
+    // that actually lands, so it doesn't corrupt decoder state relative to
+    // a single continuous scan.
     const CHUNK: usize = 3_000;
-    let first_target = Duration::from_millis(500);
-    let second_target = Duration::from_secs(3);
+    let first_step = Duration::from_millis(500);
+    let second_step = Duration::from_millis(2_500);
 
-    // Reference: seek straight to second_target from a fresh decoder.
-    let mut reference = Mbop3Decoder::new(std::io::Cursor::new(VBR_FILE));
-    reference.seek(second_target).unwrap();
-    let checkpoint = reference.position();
-    let expected_chunk = decode_n(&mut reference, CHUNK);
-
-    // Seek to an earlier target first, then forward again to
-    // second_target. Since second_target is still ahead of where this
-    // lands, the second seek must take the no-rewind continuation path
-    // rather than rescanning from the start.
     let mut decoder = Mbop3Decoder::new(std::io::Cursor::new(VBR_FILE));
-    decoder.seek(first_target).unwrap();
-    assert!(decoder.position() < second_target);
-    decoder.seek(second_target).unwrap();
-    assert_eq!(decoder.position(), checkpoint);
+    decoder.seek_forward(first_step).unwrap();
+    decoder.seek_forward(second_step).unwrap();
+    let checkpoint = decoder.position();
     let chunk = decode_n(&mut decoder, CHUNK);
+
+    let mut reference = Mbop3Decoder::new(std::io::Cursor::new(VBR_FILE));
+    reference.seek_forward(checkpoint).unwrap(); // offset from position 0 == checkpoint
+    assert_eq!(reference.position(), checkpoint);
+    let expected_chunk = decode_n(&mut reference, CHUNK);
 
     assert_eq!(chunk, expected_chunk);
 }
 
 #[test]
-fn seek_backward_reproduces_earlier_chunk() {
-    const CHUNK: usize = 3_000;
-    const FURTHER: usize = 50_000;
-    let target = Duration::from_millis(500);
-
-    let mut decoder = Mbop3Decoder::new(std::io::Cursor::new(VBR_FILE));
-    decoder.seek(target).unwrap();
-    let checkpoint = decoder.position();
-    let expected_chunk = decode_n(&mut decoder, CHUNK);
-
-    // Move well past the checkpoint before seeking back to it, so the seek
-    // must rewind and rescan from the start.
-    decode_n(&mut decoder, FURTHER);
-    assert!(decoder.position() > checkpoint);
-
-    decoder.seek(checkpoint).unwrap();
-    assert_eq!(decoder.position(), checkpoint);
-    let chunk_again = decode_n(&mut decoder, CHUNK);
-
-    assert_eq!(chunk_again, expected_chunk);
-}
-
-#[test]
 fn seek_past_end_finishes_cleanly() {
     let mut decoder = Mbop3Decoder::new(std::io::Cursor::new(VBR_FILE));
-    decoder.seek(Duration::from_secs(1_000)).unwrap();
+    decoder.seek_forward(Duration::from_secs(1_000)).unwrap();
     assert!(decoder.position() < Duration::from_secs(20));
 
     let mut buf = [0_i16; 256];
