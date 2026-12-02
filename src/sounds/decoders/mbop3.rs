@@ -1,6 +1,6 @@
 use crate::{Filled, Sound, Stop};
 use std::io::Read;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // Enough for a single frame (maybe not for free format)
 const INPUT_BUFFER_SIZE: usize = 2048;
@@ -45,7 +45,9 @@ where
             channel_count: 1,
             input_buffer: vec![0_u8; INPUT_BUFFER_SIZE].try_into().unwrap(),
             input_buffer_data_len: 0,
-            output_buffer: vec![0_i16; mbop3::MAX_SAMPLES_PER_FRAME].try_into().unwrap(),
+            output_buffer: vec![0_i16; mbop3::MAX_SAMPLES_PER_FRAME]
+                .try_into()
+                .unwrap(),
             output_buffer_data_len: 0,
             output_buffer_next_out_idx: 0,
             metadata_changed: false,
@@ -89,6 +91,37 @@ where
     /// If `offset` reaches or passes the end of the stream, this seeks to
     /// the end and the next read will return `Stop::Finished`.
     pub fn seek_forward(&mut self, offset: Duration) -> Result<(), crate::Error> {
+        self.seek_forward_bounded(offset, Duration::MAX)
+    }
+
+    /// Like [seek_forward][Self::seek_forward], but spends at most around
+    /// `max_time` before returning, even if `offset` hasn't been fully
+    /// covered yet.
+    ///
+    /// If `position()` is still short of the original target afterward,
+    /// call again with the remaining offset (recomputed from `position()`,
+    /// same as any `seek_forward` retry after a transient error) to keep
+    /// going. Splitting a seek across any number of bounded calls converges
+    /// to exactly the same state as one unbounded call to `seek_forward`
+    /// (see `seek_forward_in_two_steps_is_consistent` and
+    /// `seek_forward_bounded_in_many_steps_is_consistent`), since this is
+    /// the same scan, just allowed to pause between frames.
+    ///
+    /// This exists so a caller on a real-time thread (e.g. the firmware's
+    /// `Prefetched`) can avoid blocking for however long an arbitrarily
+    /// large seek takes, by capping each call's work and retrying from its
+    /// own per-batch callback instead. `max_time` is checked between
+    /// frames, not during one, so a single frame whose own decode cost
+    /// exceeds `max_time` still overshoots by that frame's cost -- on
+    /// variable-bitrate content a frame count bound overshoots by however
+    /// many frames the batch covers, which is worse the larger the batch,
+    /// while this overshoots by at most one frame regardless of batch size
+    /// (see `Sound::seek_forward_bounded`'s doc comment).
+    pub fn seek_forward_bounded(
+        &mut self,
+        offset: Duration,
+        max_time: Duration,
+    ) -> Result<(), crate::Error> {
         // `offset` is relative to the position as of this call, so compute
         // the target before anything below can advance `position`.
         let target = self.position + offset;
@@ -109,6 +142,12 @@ where
         self.output_buffer_data_len = 0;
         self.output_buffer_next_out_idx = 0;
 
+        // At least one frame is always processed below (if `position` hasn't
+        // already reached `target`), even for `max_time == Duration::ZERO`:
+        // elapsed time is checked only *after* each frame, so this always
+        // makes forward progress instead of potentially never advancing at
+        // all.
+        let start = Instant::now();
         while self.position < target {
             let Some((samples, info)) = self.advance_frame()? else {
                 break; // Reached end of stream before target.
@@ -121,6 +160,9 @@ where
                 // being returned to a caller here.
                 self.channel_count = info.channels as u16;
                 self.sample_rate = info.hz as u32;
+            }
+            if start.elapsed() >= max_time {
+                break;
             }
         }
 
@@ -171,6 +213,22 @@ where
     }
 
     fn on_start_of_batch(&mut self) {}
+
+    fn seek_forward(&mut self, offset: Duration) -> Result<(), crate::Error> {
+        Mbop3Decoder::seek_forward(self, offset)
+    }
+
+    fn seek_forward_bounded(
+        &mut self,
+        offset: Duration,
+        max_time: Duration,
+    ) -> Result<(), crate::Error> {
+        Mbop3Decoder::seek_forward_bounded(self, offset, max_time)
+    }
+
+    fn position(&self) -> Duration {
+        Mbop3Decoder::position(self)
+    }
 }
 
 impl<R> Mbop3Decoder<R>

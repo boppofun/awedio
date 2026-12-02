@@ -78,6 +78,68 @@ pub trait Sound: Send {
     /// but not for every single audio sample.
     fn on_start_of_batch(&mut self);
 
+    /// Seek forward by `offset` relative to the current position.
+    ///
+    /// Most Sounds don't support seeking and will return an
+    /// [`Error::IoError`][crate::Error::IoError] with
+    /// [`std::io::ErrorKind::Unsupported`]. Implementations that wrap a
+    /// single inner Sound should forward to it so the capability isn't lost
+    /// through composition (e.g. volume/speed/pause/stop wrappers).
+    fn seek_forward(&mut self, _offset: Duration) -> Result<(), crate::Error> {
+        log::error!("attempted to seek forward on a sound that does not support seeking");
+        Err(crate::Error::IoError(
+            std::io::ErrorKind::Unsupported.into(),
+        ))
+    }
+
+    /// Seek forward like [seek_forward][Sound::seek_forward], but spend at
+    /// most around `max_time` before returning, even if `offset` hasn't
+    /// been fully covered yet.
+    ///
+    /// This lets a caller on a real-time thread avoid blocking for however
+    /// long an arbitrarily large seek takes: if `position()` is still short
+    /// of the intended target afterward, it should call again with the
+    /// remaining offset (recomputed from `position()`, same as retrying
+    /// `seek_forward` after a transient error) until it is reached.
+    ///
+    /// Implementations process whatever their smallest indivisible unit of
+    /// seek work is (e.g. one decoded frame) at least once even if
+    /// `max_time` is `Duration::ZERO`, then check elapsed time; `max_time`
+    /// is a budget checked between units of work, not a hard deadline, so a
+    /// single unit whose own cost exceeds `max_time` still overshoots by
+    /// that unit's cost. An earlier version of this bounded work by a frame
+    /// count instead, to sidestep that overshoot -- but a frame count is a
+    /// poor proxy for actual decode cost on variable-bitrate content, where
+    /// individual frames can cost several times the average, which a fixed
+    /// frame count has no way to account for (unlike a per-unit duration
+    /// check, whose worst-case overshoot is capped at one unit's cost
+    /// regardless of content).
+    ///
+    /// Implementations that don't support chunked seeking can ignore
+    /// `max_time` and do the whole seek in one call; the default does
+    /// exactly that by forwarding to `seek_forward`. Implementations that
+    /// wrap a single inner Sound should forward to it, same as
+    /// `seek_forward`.
+    fn seek_forward_bounded(
+        &mut self,
+        offset: Duration,
+        _max_time: Duration,
+    ) -> Result<(), crate::Error> {
+        self.seek_forward(offset)
+    }
+
+    /// Returns the current playback position, if tracked.
+    ///
+    /// Defaults to `Duration::ZERO` for Sounds that don't track it. Callers
+    /// that need to retry a [`seek_forward`][Sound::seek_forward] call after
+    /// it returns a transient error (e.g. `WouldBlock`) should recompute the
+    /// remaining offset from this rather than reusing the original value, as
+    /// position may have already advanced partially. Implementations that
+    /// wrap a single inner Sound should forward to it.
+    fn position(&self) -> Duration {
+        Duration::ZERO
+    }
+
     /// Read the entire sound into memory. MemorySound can be cloned for
     /// efficient reuse. See [MemorySound::from_sound].
     fn into_memory_sound(self) -> Result<MemorySound, crate::Error>
@@ -345,6 +407,25 @@ impl Sound for Box<dyn Sound> {
     #[inline]
     fn next_samples(&mut self, buf: &mut [i16]) -> Filled {
         self.deref_mut().next_samples(buf)
+    }
+
+    #[inline]
+    fn seek_forward(&mut self, offset: Duration) -> Result<(), crate::Error> {
+        self.deref_mut().seek_forward(offset)
+    }
+
+    #[inline]
+    fn seek_forward_bounded(
+        &mut self,
+        offset: Duration,
+        max_time: Duration,
+    ) -> Result<(), crate::Error> {
+        self.deref_mut().seek_forward_bounded(offset, max_time)
+    }
+
+    #[inline]
+    fn position(&self) -> Duration {
+        self.deref().position()
     }
 }
 

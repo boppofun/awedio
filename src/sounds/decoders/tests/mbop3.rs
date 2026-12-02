@@ -202,6 +202,35 @@ fn seek_forward_in_two_steps_is_consistent() {
 }
 
 #[test]
+fn seek_forward_bounded_in_many_steps_is_consistent() {
+    // A `Duration::ZERO` budget forces the smallest possible step size
+    // deterministically (elapsed time is checked only after each frame, so
+    // this always does exactly one frame per call) -- the many-small-steps
+    // analogue of `seek_forward_in_two_steps_is_consistent` above.
+    const CHUNK: usize = 3_000;
+    let target_offset = Duration::from_secs(2);
+
+    let mut decoder = Mbop3Decoder::new(std::io::Cursor::new(VBR_FILE));
+    let mut steps = 0;
+    while decoder.position() < target_offset {
+        let remaining = target_offset - decoder.position();
+        decoder.seek_forward_bounded(remaining, Duration::ZERO).unwrap();
+        steps += 1;
+        assert!(steps < 100_000, "seek never converged on target");
+    }
+    assert!(steps > 1, "test didn't actually exercise multiple steps");
+    let checkpoint = decoder.position();
+    let chunk = decode_n(&mut decoder, CHUNK);
+
+    let mut reference = Mbop3Decoder::new(std::io::Cursor::new(VBR_FILE));
+    reference.seek_forward(checkpoint).unwrap();
+    assert_eq!(reference.position(), checkpoint);
+    let expected_chunk = decode_n(&mut reference, CHUNK);
+
+    assert_eq!(chunk, expected_chunk);
+}
+
+#[test]
 fn seek_past_end_finishes_cleanly() {
     let mut decoder = Mbop3Decoder::new(std::io::Cursor::new(VBR_FILE));
     decoder.seek_forward(Duration::from_secs(1_000)).unwrap();
