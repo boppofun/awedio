@@ -99,6 +99,41 @@ where
     fn on_start_of_batch(&mut self) {
         self.inner.on_start_of_batch()
     }
+
+    fn seek_forward(&mut self, offset: Duration) -> Result<(), crate::Error> {
+        self.inner.seek_forward(offset)?;
+        // TODO: open question -- this treats `duration` as a budget of inner
+        // content consumed (by seek or by next_samples), so a seek eats into
+        // it just like playback would. But `duration` could instead be meant
+        // as "stop at this point in the original content" regardless of how
+        // we got there, or "stop after this much listening time" regardless
+        // of speed/seeks, in which case this shouldn't adjust frames_remaining
+        // at all. Revisit once there's a real use case combining FinishAfter
+        // with seeking (or speed changes) to pick the intended semantics.
+        let skipped_frames = num_frames(offset, self.current_sample_rate);
+        self.frames_remaining = self.frames_remaining.saturating_sub(skipped_frames);
+        Ok(())
+    }
+
+    fn seek_forward_bounded(
+        &mut self,
+        offset: Duration,
+        max_time: Duration,
+    ) -> Result<(), crate::Error> {
+        // Unlike seek_forward, a bounded call may stop short of `offset`, so
+        // credit frames_remaining from how far the inner sound actually
+        // advanced (via position()), not the requested offset.
+        let before = self.inner.position();
+        self.inner.seek_forward_bounded(offset, max_time)?;
+        let advanced = self.inner.position().saturating_sub(before);
+        let skipped_frames = num_frames(advanced, self.current_sample_rate);
+        self.frames_remaining = self.frames_remaining.saturating_sub(skipped_frames);
+        Ok(())
+    }
+
+    fn position(&self) -> Duration {
+        self.inner.position()
+    }
 }
 
 fn num_frames(duration: Duration, sample_rate: u32) -> u64 {

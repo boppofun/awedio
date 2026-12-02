@@ -129,6 +129,32 @@ impl<S: Sound> Sound for SampleBySample<S> {
     fn on_start_of_batch(&mut self) {
         self.inner.on_start_of_batch()
     }
+
+    fn seek_forward(&mut self, offset: std::time::Duration) -> Result<(), crate::Error> {
+        // Drop any already-buffered pre-seek frame so it isn't returned after
+        // the jump.
+        self.pending.clear();
+        self.next_pending_idx = 0;
+        self.pending_stop = None;
+        self.inner.seek_forward(offset)
+    }
+
+    fn seek_forward_bounded(
+        &mut self,
+        offset: std::time::Duration,
+        max_time: std::time::Duration,
+    ) -> Result<(), crate::Error> {
+        // Same as seek_forward: drop any already-buffered pre-seek frame so
+        // it isn't returned after the jump.
+        self.pending.clear();
+        self.next_pending_idx = 0;
+        self.pending_stop = None;
+        self.inner.seek_forward_bounded(offset, max_time)
+    }
+
+    fn position(&self) -> std::time::Duration {
+        self.inner.position()
+    }
 }
 
 impl<S: Sound> Wrapper for SampleBySample<S> {

@@ -88,6 +88,22 @@ where
         }
         self.inner.on_start_of_batch();
     }
+
+    fn seek_forward(&mut self, offset: std::time::Duration) -> Result<(), crate::Error> {
+        self.inner.seek_forward(offset)
+    }
+
+    fn seek_forward_bounded(
+        &mut self,
+        offset: std::time::Duration,
+        max_time: std::time::Duration,
+    ) -> Result<(), crate::Error> {
+        self.inner.seek_forward_bounded(offset, max_time)
+    }
+
+    fn position(&self) -> std::time::Duration {
+        self.inner.position()
+    }
 }
 
 impl<S> Wrapper for Controllable<S>
@@ -203,6 +219,23 @@ where
     /// Set the volume of the controllable sound.
     pub fn set_volume(&mut self, volume: f32) {
         self.send_command(Box::new(move |s: &mut S| s.set_volume(volume)));
+    }
+}
+
+impl<S> Controller<S>
+where
+    S: Sound,
+{
+    /// Seek the controllable sound forward by `offset` relative to its
+    /// current position.
+    ///
+    /// Not all Sounds support seeking; see [`Sound::seek_forward`]. Errors
+    /// (including unsupported) are not reported back to the caller since
+    /// this is sent asynchronously to the audio thread.
+    pub fn seek_forward(&mut self, offset: std::time::Duration) {
+        self.send_command(Box::new(move |s: &mut S| {
+            let _ = s.seek_forward(offset);
+        }));
     }
 }
 

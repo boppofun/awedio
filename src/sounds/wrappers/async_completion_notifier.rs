@@ -60,6 +60,22 @@ where
     fn on_start_of_batch(&mut self) {
         self.inner.on_start_of_batch();
     }
+
+    fn seek_forward(&mut self, offset: std::time::Duration) -> Result<(), crate::Error> {
+        self.inner.seek_forward(offset)
+    }
+
+    fn seek_forward_bounded(
+        &mut self,
+        offset: std::time::Duration,
+        max_time: std::time::Duration,
+    ) -> Result<(), crate::Error> {
+        self.inner.seek_forward_bounded(offset, max_time)
+    }
+
+    fn position(&self) -> std::time::Duration {
+        self.inner.position()
+    }
 }
 
 impl<S> Wrapper for AsyncCompletionNotifier<S>

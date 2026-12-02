@@ -263,6 +263,29 @@ where
     fn on_start_of_batch(&mut self) {
         self.inner.on_start_of_batch()
     }
+
+    fn seek_forward(&mut self, offset: std::time::Duration) -> Result<(), crate::Error> {
+        self.inner.seek_forward(offset)?;
+        // Buffered/interpolated frames are now stale; start fresh from the
+        // sought position, same as on a MetadataChanged stop.
+        self.init();
+        Ok(())
+    }
+
+    fn seek_forward_bounded(
+        &mut self,
+        offset: std::time::Duration,
+        max_time: std::time::Duration,
+    ) -> Result<(), crate::Error> {
+        self.inner.seek_forward_bounded(offset, max_time)?;
+        // Same as seek_forward: buffered/interpolated frames are now stale.
+        self.init();
+        Ok(())
+    }
+
+    fn position(&self) -> std::time::Duration {
+        self.inner.position()
+    }
 }
 
 impl<S: Sound> Wrapper for SampleRateConverter<S> {
