@@ -155,6 +155,19 @@ impl<S: Sound> Sound for SampleBySample<S> {
     fn position(&self) -> std::time::Duration {
         self.inner.position()
     }
+
+    fn checkpoint(&self) -> Option<crate::Checkpoint> {
+        self.inner.checkpoint()
+    }
+
+    fn seek_back(&mut self, offset: std::time::Duration) -> Result<(), crate::Error> {
+        // Same as seek_forward: drop any already-buffered pre-seek frame so
+        // it isn't returned after the jump.
+        self.pending.clear();
+        self.next_pending_idx = 0;
+        self.pending_stop = None;
+        self.inner.seek_back(offset)
+    }
 }
 
 impl<S: Sound> Wrapper for SampleBySample<S> {

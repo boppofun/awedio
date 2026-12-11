@@ -104,6 +104,14 @@ where
     fn position(&self) -> std::time::Duration {
         self.inner.position()
     }
+
+    fn checkpoint(&self) -> Option<crate::Checkpoint> {
+        self.inner.checkpoint()
+    }
+
+    fn seek_back(&mut self, offset: std::time::Duration) -> Result<(), crate::Error> {
+        self.inner.seek_back(offset)
+    }
 }
 
 impl<S> Wrapper for Controllable<S>
@@ -235,6 +243,18 @@ where
     pub fn seek_forward(&mut self, offset: std::time::Duration) {
         self.send_command(Box::new(move |s: &mut S| {
             let _ = s.seek_forward(offset);
+        }));
+    }
+
+    /// Seek the controllable sound backward so its position becomes
+    /// `offset` earlier than it is when this command runs.
+    ///
+    /// Not all Sounds support seeking backward; see [`Sound::seek_back`].
+    /// Errors (including unsupported) are not reported back to the caller
+    /// since this is sent asynchronously to the audio thread.
+    pub fn seek_back(&mut self, offset: std::time::Duration) {
+        self.send_command(Box::new(move |s: &mut S| {
+            let _ = s.seek_back(offset);
         }));
     }
 }

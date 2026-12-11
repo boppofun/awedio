@@ -286,6 +286,17 @@ where
     fn position(&self) -> std::time::Duration {
         self.inner.position()
     }
+
+    fn checkpoint(&self) -> Option<crate::Checkpoint> {
+        self.inner.checkpoint()
+    }
+
+    fn seek_back(&mut self, offset: std::time::Duration) -> Result<(), crate::Error> {
+        self.inner.seek_back(offset)?;
+        // Same as seek_forward: buffered/interpolated frames are now stale.
+        self.init();
+        Ok(())
+    }
 }
 
 impl<S: Sound> Wrapper for SampleRateConverter<S> {

@@ -76,6 +76,14 @@ where
     fn position(&self) -> std::time::Duration {
         self.inner.position()
     }
+
+    fn checkpoint(&self) -> Option<crate::Checkpoint> {
+        self.inner.checkpoint()
+    }
+
+    fn seek_back(&mut self, offset: std::time::Duration) -> Result<(), crate::Error> {
+        self.inner.seek_back(offset)
+    }
 }
 
 impl<S> Wrapper for CompletionNotifier<S>

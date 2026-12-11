@@ -134,6 +134,24 @@ where
     fn position(&self) -> Duration {
         self.inner.position()
     }
+
+    fn checkpoint(&self) -> Option<crate::Checkpoint> {
+        self.inner.checkpoint()
+    }
+
+    fn seek_back(&mut self, offset: Duration) -> Result<(), crate::Error> {
+        // Mirror of seek_forward: moving backward gives back some of the
+        // duration budget already spent. Credited from how far the inner
+        // sound actually moved (via position()), same as
+        // seek_forward_bounded, since a backward seek can also land short
+        // of (or past) the requested offset.
+        let before = self.inner.position();
+        self.inner.seek_back(offset)?;
+        let regained = before.saturating_sub(self.inner.position());
+        let regained_frames = num_frames(regained, self.current_sample_rate);
+        self.frames_remaining = self.frames_remaining.saturating_add(regained_frames);
+        Ok(())
+    }
 }
 
 fn num_frames(duration: Duration, sample_rate: u32) -> u64 {
