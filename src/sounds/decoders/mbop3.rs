@@ -1,4 +1,4 @@
-use crate::{Filled, Sound, Stop};
+use crate::{Checkpoint, Filled, Sound, Stop};
 use std::io::Read;
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,12 @@ where
     /// [Mbop3Decoder::seek_forward]. This is exact regardless of CBR/VBR
     /// since it comes from real decoded frames, not an estimate.
     position: Duration,
+    /// Cumulative count of input bytes consumed by fully-decoded frames so
+    /// far, i.e. the file byte offset at which the next not-yet-decoded
+    /// frame begins. This excludes any bytes already buffered in
+    /// `input_buffer` ahead of that frame -- those haven't been consumed
+    /// yet, just read ahead.
+    bytes_consumed: u64,
 }
 
 impl<R> Mbop3Decoder<R>
@@ -38,6 +44,30 @@ where
 {
     /// Attempts to decode the data as MP3.
     pub fn new(data: R) -> Mbop3Decoder<R> {
+        Self::new_at(data, Duration::ZERO, 0)
+    }
+
+    /// Reconstruct a decoder resuming from `checkpoint`, reading further
+    /// frames from `reader`, which must itself already be positioned at
+    /// `checkpoint.byte_offset()` (e.g. a file seeked there).
+    ///
+    /// Unlike a byte offset 0 passed to [new][Self::new], this is *not* a
+    /// stream boundary the original encoder guaranteed was self-contained:
+    /// the reservoir/MDCT overlap state that would normally carry across
+    /// from whatever frame preceded this one isn't restored (there's no
+    /// snapshot of it, by design -- see `Checkpoint`'s module docs), so the
+    /// first frame or two decoded from here may come back with zero
+    /// samples until the reservoir is replenished purely from data read
+    /// after this point. Callers must keep decoding (and may discard the
+    /// output of) at least a few frames past `byte_offset()` before
+    /// trusting the result -- [Sound::seek_forward] already does exactly
+    /// that, so following this call with a seek_forward of a small margin
+    /// (tens to a couple hundred milliseconds) covers it.
+    pub fn from_checkpoint(reader: R, checkpoint: Mp3Checkpoint) -> Mbop3Decoder<R> {
+        Self::new_at(reader, checkpoint.position, checkpoint.byte_offset)
+    }
+
+    fn new_at(data: R, position: Duration, bytes_consumed: u64) -> Mbop3Decoder<R> {
         let mut decoder = Mbop3Decoder {
             decoder: mbop3::Decoder::new_boxed(),
             reader: data,
@@ -51,7 +81,8 @@ where
             output_buffer_data_len: 0,
             output_buffer_next_out_idx: 0,
             metadata_changed: false,
-            position: Duration::ZERO,
+            position,
+            bytes_consumed,
         };
         // Load the frame first so the channel_count and sample rate are set
         // appropriately
@@ -62,6 +93,22 @@ where
         // If there is an error reading we will let it happen again on the first
         // next_samples call
         decoder
+    }
+
+    /// Take a snapshot of the current position sufficient to resume
+    /// decoding from roughly here later via
+    /// [from_checkpoint][Self::from_checkpoint], without rescanning the
+    /// file from the start.
+    ///
+    /// This is just the position and a byte offset, not a snapshot of
+    /// decoder state (no reservoir/MDCT overlap), so it's cheap to take as
+    /// often as wanted. See [from_checkpoint][Self::from_checkpoint] for
+    /// what that trades away.
+    pub fn checkpoint(&self) -> Checkpoint {
+        Checkpoint::Mp3(Mp3Checkpoint {
+            position: self.position,
+            byte_offset: self.bytes_consumed,
+        })
     }
 
     /// The decoder's current playback position, accumulated exactly from
@@ -229,6 +276,39 @@ where
     fn position(&self) -> Duration {
         Mbop3Decoder::position(self)
     }
+
+    fn checkpoint(&self) -> Option<Checkpoint> {
+        Some(Mbop3Decoder::checkpoint(self))
+    }
+}
+
+/// A checkpoint for [Mbop3Decoder], produced by
+/// [Mbop3Decoder::checkpoint][Mbop3Decoder::checkpoint] and consumed by
+/// [Mbop3Decoder::from_checkpoint][Mbop3Decoder::from_checkpoint].
+///
+/// Deliberately just a position and a byte offset -- see
+/// [from_checkpoint][Mbop3Decoder::from_checkpoint] for what that does and
+/// doesn't let a caller assume about the samples decoded right after
+/// resuming from one of these.
+#[derive(Clone, Copy)]
+pub struct Mp3Checkpoint {
+    position: Duration,
+    byte_offset: u64,
+}
+
+impl Mp3Checkpoint {
+    /// The position in the stream this checkpoint was taken at.
+    pub fn position(&self) -> Duration {
+        self.position
+    }
+
+    /// The file byte offset of the next not-yet-decoded frame as of this
+    /// checkpoint, i.e. where a reader must be positioned before a decoder
+    /// is reconstructed from this checkpoint via
+    /// [Mbop3Decoder::from_checkpoint].
+    pub fn byte_offset(&self) -> u64 {
+        self.byte_offset
+    }
 }
 
 impl<R> Mbop3Decoder<R>
@@ -266,6 +346,24 @@ where
         self.input_buffer
             .copy_within(input_bytes_to_skip..self.input_buffer_data_len, 0);
         self.input_buffer_data_len -= input_bytes_to_skip;
+        self.bytes_consumed += input_bytes_to_skip as u64;
+
+        if samples == 0 {
+            // A frame was found (its header parsed, its bytes consumed
+            // above) but produced no samples -- almost always because its
+            // bit reservoir reference points at data this decoder never
+            // saw. This is the normal, expected case for the frame(s) right
+            // after `from_checkpoint` jumps to an arbitrary byte offset
+            // (VBR encoders routinely reference prior reservoir bytes), not
+            // a rare corruption. That frame still occupies a real, fixed
+            // span of the original stream, so `position` must still
+            // advance for it even though nothing was decoded -- otherwise
+            // `position` would permanently undercount real elapsed stream
+            // time by however many frames this happens to, for the rest of
+            // this decoder's life.
+            let nominal_samples = nominal_samples_per_frame(info.hz);
+            self.position += Duration::from_secs_f64(nominal_samples as f64 / info.hz.max(1) as f64);
+        }
 
         Ok(Some((samples, info)))
     }
@@ -307,6 +405,17 @@ where
             }
         }
         Ok(())
+    }
+}
+
+/// Layer 3 samples per channel per frame, which depends only on MPEG
+/// version -- fully determined by sample rate, since MPEG1/2/2.5 use
+/// disjoint sets of valid MP3 sample rates: 1152 for MPEG1 (32000, 44100,
+/// 48000 Hz), 576 for MPEG2/2.5 (every other valid MP3 sample rate).
+fn nominal_samples_per_frame(hz: i32) -> usize {
+    match hz {
+        32000 | 44100 | 48000 => 1152,
+        _ => 576,
     }
 }
 

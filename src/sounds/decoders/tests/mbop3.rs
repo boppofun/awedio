@@ -231,6 +231,94 @@ fn seek_forward_bounded_in_many_steps_is_consistent() {
 }
 
 #[test]
+fn checkpoint_position_matches_decoder_position() {
+    let mut decoder = Mbop3Decoder::new(std::io::Cursor::new(VBR_FILE));
+    decoder.seek_forward(Duration::from_secs(2)).unwrap();
+    let checkpoint = decoder.checkpoint();
+    assert_eq!(checkpoint.position(), decoder.position());
+}
+
+// `from_checkpoint` restores no reservoir/MDCT state (that's the whole
+// point: a Checkpoint is just a position and a byte offset, cheap to take
+// constantly, unlike cloning the ~12 KB decoder). So unlike
+// `seek_forward_from_start_is_deterministic`, decoding immediately after
+// `from_checkpoint` is *not* expected to match a reference decoder
+// bit-for-bit -- the first frame or two may come back with zero samples
+// until the reservoir is replenished from data read after the checkpoint.
+// What must hold is that decoding resumes *correctly* once past that
+// margin, converging to the exact same samples continuous decoding would
+// have produced. This is the same resync-by-decoding-and-discarding
+// mechanism `seek_forward` itself already relies on, just exercised from a
+// cold (freshly constructed) decoder instead of a continuously-running one.
+
+#[test]
+fn checkpoint_byte_offset_is_immediately_resumable_without_corruption() {
+    // Even with zero margin, from_checkpoint must not panic, get stuck, or
+    // desync permanently -- only produce some frames of near-term silence
+    // immediately after resuming. Decoding well past the fixture's end
+    // confirms the decoder is still healthy and makes normal forward
+    // progress despite skipping the original reservoir warm-up.
+    let mut source = Mbop3Decoder::new(std::io::Cursor::new(VBR_FILE));
+    source.seek_forward(Duration::from_secs(2)).unwrap();
+    let crate::Checkpoint::Mp3(checkpoint) = source.checkpoint();
+    let byte_offset = checkpoint.byte_offset() as usize;
+
+    let reader = std::io::Cursor::new(&VBR_FILE[byte_offset..]);
+    let mut resumed = Mbop3Decoder::from_checkpoint(reader, checkpoint);
+    resumed.seek_forward(Duration::from_secs(1_000)).unwrap();
+    assert!(resumed.position() > Duration::from_secs(10));
+}
+
+#[test]
+fn from_checkpoint_converges_to_continuous_decoding_after_a_resync_margin() {
+    // Comfortably above the reservoir's worst case: MAX_BITRESERVOIR_BYTES
+    // (511) divided by the smallest frame size this VBR fixture produces
+    // (~104 bytes) is under 5 frames (~130ms at this fixture's ~26ms
+    // frames), so 250ms leaves ample margin even for lower-bitrate content.
+    const RESYNC_MARGIN: Duration = Duration::from_millis(250);
+    const CHUNK: usize = 3_000;
+
+    // A decoder reconstructed from a checkpoint taken at 2s, with no
+    // restored reservoir/MDCT state, warmed up by the same margin via the
+    // ordinary seek_forward a caller like Checkpointed::seek_back would
+    // already run for the gap between a checkpoint and its real target.
+    // `position()` right after construction may already be slightly past
+    // `checkpoint.position()` if the eager one-frame-ahead load (same as
+    // `new`'s) had to skip a reservoir-unavailable frame first -- that's
+    // correct (see `advance_frame`'s nominal-duration crediting), not
+    // something this test should assume away, so the real target to
+    // compare against is read back from `resumed` itself afterward.
+    let mut source = Mbop3Decoder::new(std::io::Cursor::new(VBR_FILE));
+    source.seek_forward(Duration::from_secs(2)).unwrap();
+    let crate::Checkpoint::Mp3(checkpoint) = source.checkpoint();
+    let byte_offset = checkpoint.byte_offset() as usize;
+
+    // A real caller would re-seek a file reader to checkpoint.byte_offset();
+    // re-slicing the in-memory fixture from that offset is the equivalent
+    // for this reader type. Nothing has read past byte_offset() yet (only
+    // `source`'s own fully-decoded frames have, which is exactly what
+    // byte_offset() accounts for), so this is a faithful stand-in.
+    let reader = std::io::Cursor::new(&VBR_FILE[byte_offset..]);
+    let mut resumed = Mbop3Decoder::from_checkpoint(reader, checkpoint);
+    resumed.seek_forward(RESYNC_MARGIN).unwrap();
+    let resumed_position = resumed.position();
+    let resumed_chunk = decode_n(&mut resumed, CHUNK);
+
+    // Ground truth: reaching that exact same position by continuous
+    // decoding from the true start of the file, never jumping anywhere, so
+    // nothing here is affected by checkpointing at all. If `resumed`'s
+    // position-tracking were untrustworthy (e.g. silently undercounting
+    // skipped frames), this would land on different content than what
+    // `resumed` is actually about to emit, and the chunks would differ.
+    let mut reference = Mbop3Decoder::new(std::io::Cursor::new(VBR_FILE));
+    reference.seek_forward(resumed_position).unwrap();
+    assert_eq!(reference.position(), resumed_position);
+    let expected_chunk = decode_n(&mut reference, CHUNK);
+
+    assert_eq!(resumed_chunk, expected_chunk);
+}
+
+#[test]
 fn seek_past_end_finishes_cleanly() {
     let mut decoder = Mbop3Decoder::new(std::io::Cursor::new(VBR_FILE));
     decoder.seek_forward(Duration::from_secs(1_000)).unwrap();

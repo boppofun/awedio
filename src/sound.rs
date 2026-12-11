@@ -11,7 +11,7 @@ use crate::{
         },
         MemorySound,
     },
-    utils,
+    utils, Checkpoint,
 };
 
 /// A provider of audio samples.
@@ -138,6 +138,33 @@ pub trait Sound: Send {
     /// wrap a single inner Sound should forward to it.
     fn position(&self) -> Duration {
         Duration::ZERO
+    }
+
+    /// Returns a snapshot of mid-stream decode state sufficient to resume
+    /// decoding at the current position later via
+    /// [seek_back][Sound::seek_back], without rescanning from the start.
+    ///
+    /// Defaults to `None`. Only decoders that support it override this
+    /// (currently [Mbop3Decoder][crate::sounds::decoders::Mbop3Decoder]).
+    /// Implementations that wrap a single inner Sound should forward to it
+    /// so the capability isn't lost through composition.
+    fn checkpoint(&self) -> Option<Checkpoint> {
+        None
+    }
+
+    /// Seek backward so the current position becomes `offset` earlier than
+    /// it is now.
+    ///
+    /// Most Sounds don't support seeking backward and will return an
+    /// [`Error::IoError`][crate::Error::IoError] with
+    /// [`std::io::ErrorKind::Unsupported`]. Implementations that wrap a
+    /// single inner Sound should forward to it so the capability isn't lost
+    /// through composition (e.g. volume/speed/pause/stop wrappers).
+    fn seek_back(&mut self, _offset: Duration) -> Result<(), crate::Error> {
+        log::error!("attempted to seek backward on a sound that does not support seeking backward");
+        Err(crate::Error::IoError(
+            std::io::ErrorKind::Unsupported.into(),
+        ))
     }
 
     /// Read the entire sound into memory. MemorySound can be cloned for
@@ -426,6 +453,16 @@ impl Sound for Box<dyn Sound> {
     #[inline]
     fn position(&self) -> Duration {
         self.deref().position()
+    }
+
+    #[inline]
+    fn checkpoint(&self) -> Option<Checkpoint> {
+        self.deref().checkpoint()
+    }
+
+    #[inline]
+    fn seek_back(&mut self, offset: Duration) -> Result<(), crate::Error> {
+        self.deref_mut().seek_back(offset)
     }
 }
 
