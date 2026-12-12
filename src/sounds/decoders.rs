@@ -15,8 +15,6 @@ mod wav;
 
 #[cfg(feature = "mbop3-mp3")]
 pub use mbop3::Mbop3Decoder;
-#[cfg(feature = "mbop3-mp3")]
-pub use mbop3::Mp3Checkpoint;
 #[cfg(feature = "rmp3-mp3")]
 pub use mp3::Mp3Decoder;
 #[cfg(feature = "qoa")]

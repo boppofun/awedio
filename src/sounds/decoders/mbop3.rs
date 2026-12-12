@@ -49,7 +49,7 @@ where
 
     /// Reconstruct a decoder resuming from `checkpoint`, reading further
     /// frames from `reader`, which must itself already be positioned at
-    /// `checkpoint.byte_offset()` (e.g. a file seeked there).
+    /// `checkpoint.byte_offset` (e.g. a file seeked there).
     ///
     /// Unlike a byte offset 0 passed to [new][Self::new], this is *not* a
     /// stream boundary the original encoder guaranteed was self-contained:
@@ -59,11 +59,11 @@ where
     /// first frame or two decoded from here may come back with zero
     /// samples until the reservoir is replenished purely from data read
     /// after this point. Callers must keep decoding (and may discard the
-    /// output of) at least a few frames past `byte_offset()` before
+    /// output of) at least a few frames past `byte_offset` before
     /// trusting the result -- [Sound::seek_forward] already does exactly
     /// that, so following this call with a seek_forward of a small margin
     /// (tens to a couple hundred milliseconds) covers it.
-    pub fn from_checkpoint(reader: R, checkpoint: Mp3Checkpoint) -> Mbop3Decoder<R> {
+    pub fn from_checkpoint(reader: R, checkpoint: Checkpoint) -> Mbop3Decoder<R> {
         Self::new_at(reader, checkpoint.position, checkpoint.byte_offset)
     }
 
@@ -105,10 +105,10 @@ where
     /// often as wanted. See [from_checkpoint][Self::from_checkpoint] for
     /// what that trades away.
     pub fn checkpoint(&self) -> Checkpoint {
-        Checkpoint::Mp3(Mp3Checkpoint {
+        Checkpoint {
             position: self.position,
             byte_offset: self.bytes_consumed,
-        })
+        }
     }
 
     /// The decoder's current playback position, accumulated exactly from
@@ -279,35 +279,6 @@ where
 
     fn checkpoint(&self) -> Option<Checkpoint> {
         Some(Mbop3Decoder::checkpoint(self))
-    }
-}
-
-/// A checkpoint for [Mbop3Decoder], produced by
-/// [Mbop3Decoder::checkpoint][Mbop3Decoder::checkpoint] and consumed by
-/// [Mbop3Decoder::from_checkpoint][Mbop3Decoder::from_checkpoint].
-///
-/// Deliberately just a position and a byte offset -- see
-/// [from_checkpoint][Mbop3Decoder::from_checkpoint] for what that does and
-/// doesn't let a caller assume about the samples decoded right after
-/// resuming from one of these.
-#[derive(Clone, Copy)]
-pub struct Mp3Checkpoint {
-    position: Duration,
-    byte_offset: u64,
-}
-
-impl Mp3Checkpoint {
-    /// The position in the stream this checkpoint was taken at.
-    pub fn position(&self) -> Duration {
-        self.position
-    }
-
-    /// The file byte offset of the next not-yet-decoded frame as of this
-    /// checkpoint, i.e. where a reader must be positioned before a decoder
-    /// is reconstructed from this checkpoint via
-    /// [Mbop3Decoder::from_checkpoint].
-    pub fn byte_offset(&self) -> u64 {
-        self.byte_offset
     }
 }
 

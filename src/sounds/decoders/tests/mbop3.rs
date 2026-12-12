@@ -235,7 +235,7 @@ fn checkpoint_position_matches_decoder_position() {
     let mut decoder = Mbop3Decoder::new(std::io::Cursor::new(VBR_FILE));
     decoder.seek_forward(Duration::from_secs(2)).unwrap();
     let checkpoint = decoder.checkpoint();
-    assert_eq!(checkpoint.position(), decoder.position());
+    assert_eq!(checkpoint.position, decoder.position());
 }
 
 // `from_checkpoint` restores no reservoir/MDCT state (that's the whole
@@ -260,8 +260,8 @@ fn checkpoint_byte_offset_is_immediately_resumable_without_corruption() {
     // progress despite skipping the original reservoir warm-up.
     let mut source = Mbop3Decoder::new(std::io::Cursor::new(VBR_FILE));
     source.seek_forward(Duration::from_secs(2)).unwrap();
-    let crate::Checkpoint::Mp3(checkpoint) = source.checkpoint();
-    let byte_offset = checkpoint.byte_offset() as usize;
+    let checkpoint = source.checkpoint();
+    let byte_offset = checkpoint.byte_offset as usize;
 
     let reader = std::io::Cursor::new(&VBR_FILE[byte_offset..]);
     let mut resumed = Mbop3Decoder::from_checkpoint(reader, checkpoint);
@@ -283,21 +283,21 @@ fn from_checkpoint_converges_to_continuous_decoding_after_a_resync_margin() {
     // ordinary seek_forward a caller like Checkpointed::seek_back would
     // already run for the gap between a checkpoint and its real target.
     // `position()` right after construction may already be slightly past
-    // `checkpoint.position()` if the eager one-frame-ahead load (same as
+    // `checkpoint.position` if the eager one-frame-ahead load (same as
     // `new`'s) had to skip a reservoir-unavailable frame first -- that's
     // correct (see `advance_frame`'s nominal-duration crediting), not
     // something this test should assume away, so the real target to
     // compare against is read back from `resumed` itself afterward.
     let mut source = Mbop3Decoder::new(std::io::Cursor::new(VBR_FILE));
     source.seek_forward(Duration::from_secs(2)).unwrap();
-    let crate::Checkpoint::Mp3(checkpoint) = source.checkpoint();
-    let byte_offset = checkpoint.byte_offset() as usize;
+    let checkpoint = source.checkpoint();
+    let byte_offset = checkpoint.byte_offset as usize;
 
-    // A real caller would re-seek a file reader to checkpoint.byte_offset();
+    // A real caller would re-seek a file reader to checkpoint.byte_offset;
     // re-slicing the in-memory fixture from that offset is the equivalent
-    // for this reader type. Nothing has read past byte_offset() yet (only
+    // for this reader type. Nothing has read past byte_offset yet (only
     // `source`'s own fully-decoded frames have, which is exactly what
-    // byte_offset() accounts for), so this is a faithful stand-in.
+    // byte_offset accounts for), so this is a faithful stand-in.
     let reader = std::io::Cursor::new(&VBR_FILE[byte_offset..]);
     let mut resumed = Mbop3Decoder::from_checkpoint(reader, checkpoint);
     resumed.seek_forward(RESYNC_MARGIN).unwrap();

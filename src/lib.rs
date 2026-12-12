@@ -14,7 +14,6 @@ mod sound;
 mod tests;
 
 pub use checkpoint::Checkpoint;
-pub use checkpoint::CheckpointPolicy;
 pub use checkpoint::CheckpointTable;
 pub use error::Error;
 pub use sound::Filled;

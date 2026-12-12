@@ -8,44 +8,23 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-/// A decoder-format-specific snapshot of mid-stream decode state.
+/// A snapshot of mid-stream decode state sufficient to resume decoding
+/// later without rescanning the whole stream from the start.
 ///
-/// Returned by [Sound::checkpoint][crate::Sound::checkpoint]. Each decoder
-/// format that supports checkpointing contributes its own variant.
-#[derive(Clone, Copy)]
-pub enum Checkpoint {
-    /// A checkpoint for
-    /// [Mbop3Decoder][crate::sounds::decoders::Mbop3Decoder].
-    #[cfg(feature = "mbop3-mp3")]
-    Mp3(crate::sounds::decoders::Mp3Checkpoint),
-}
-
-impl Checkpoint {
+/// Returned by [Sound::checkpoint][crate::Sound::checkpoint]. Just a
+/// position and a byte offset -- apparently enough for every
+/// checkpoint-capable decoder so far (currently only
+/// [Mbop3Decoder][crate::sounds::decoders::Mbop3Decoder]) to resume from
+/// without a format-specific snapshot. If a future format needs more than
+/// this, this type will need to grow back into something format-specific.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Checkpoint {
     /// The position in the stream this checkpoint was taken at.
-    pub fn position(&self) -> Duration {
-        match self {
-            #[cfg(feature = "mbop3-mp3")]
-            Checkpoint::Mp3(checkpoint) => checkpoint.position(),
-            // No variant can ever be constructed without at least one
-            // checkpoint-capable decoder feature enabled, but `&Checkpoint`
-            // is still considered inhabited for exhaustiveness purposes.
-            #[cfg(not(feature = "mbop3-mp3"))]
-            _ => unreachable!("Checkpoint is uninhabited without a checkpoint-capable decoder feature"),
-        }
-    }
-}
-
-/// Configures automatic checkpoint-taking: how often and how many are kept.
-#[derive(Debug, Clone, Copy)]
-pub struct CheckpointPolicy {
-    /// How much playback position must advance between automatically-taken
-    /// checkpoints.
-    pub interval: Duration,
-    /// The maximum number of checkpoints retained at once. Once exceeded,
-    /// the oldest (lowest position) checkpoint is evicted first. This bounds
-    /// memory use to roughly `max_checkpoints` times the size of one
-    /// checkpoint, regardless of how long the sound plays.
-    pub max_checkpoints: usize,
+    pub position: Duration,
+    /// The file byte offset of the next not-yet-decoded data as of this
+    /// checkpoint, i.e. where a reader must be positioned before a decoder
+    /// is reconstructed from it.
+    pub byte_offset: u64,
 }
 
 /// A bounded collection of [Checkpoint]s keyed by position, supporting
@@ -79,7 +58,7 @@ impl CheckpointTable {
     /// `max_checkpoints`, the oldest (lowest position) checkpoint(s) are
     /// evicted first.
     pub fn insert(&mut self, checkpoint: Checkpoint) {
-        self.checkpoints.insert(checkpoint.position(), checkpoint);
+        self.checkpoints.insert(checkpoint.position, checkpoint);
         while self.checkpoints.len() > self.max_checkpoints {
             let Some(&oldest) = self.checkpoints.keys().next() else {
                 break;
