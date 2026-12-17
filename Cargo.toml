@@ -50,3 +50,6 @@ qoaudio = { git = "https://github.com/benhansen-io/qoaudio", rev = "075692d3de6b
 [[example]]
 name = "play"
 required-features = ["cpal"]
+
+[patch.crates-io]
+mbop3 = { path = "../mbop3/mbop3" }
